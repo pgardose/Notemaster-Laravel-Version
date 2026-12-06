@@ -1,13 +1,12 @@
 # 🧠 NoteMaster AI — Smart Study Assistant
 
-> **📦 Public Repository:** `https://github.com/YOUR-USERNAME/notemaster-ai`
-> *(Replace this link with your actual GitHub repository URL before submission)*
+> **📦 Public Repository:** https://github.com/pgardose/Notemaster-Laravel-Version
 
 ---
 
 ## 📌 Project Overview
 
-**NoteMaster AI** is an intelligent, web-based study assistant built with **Laravel 11** as the final project for [Your Course Name / Subject]. It leverages the **Google Gemini 2.5 Flash API** to help students study smarter — not harder.
+**NoteMaster AI** is an intelligent, web-based study assistant built with **Laravel 11** as the final project for BSIT. It leverages the **Google Gemini 2.5 Flash API** to help students study smarter — not harder.
 
 ### ✨ Key Features
 
@@ -90,8 +89,8 @@ Follow these steps **in order** to get NoteMaster AI running on your local machi
 ### Step 1 — Clone the Repository
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/notemaster-ai.git
-cd notemaster-ai
+git clone https://github.com/pgardose/Notemaster-Laravel-Version.git
+cd Notemaster-Laravel-Version
 ```
 
 ### Step 2 — Install PHP Dependencies
