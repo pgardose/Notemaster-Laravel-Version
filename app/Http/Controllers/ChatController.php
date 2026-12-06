@@ -7,6 +7,7 @@ use App\Models\Message;
 use App\Services\AiService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 class ChatController extends Controller
 {
@@ -33,21 +34,16 @@ class ChatController extends Controller
             'question' => 'required|string|max:1000',
         ]);
 
-        // Save user message
-        $userMessage = Message::create([
-            'note_id' => $note->id,
-            'role'    => 'user',
-            'content' => $validated['question'],
-        ]);
-
-        // Get chat history for context
+        // Earlier messages for context (the new question isn't saved yet).
+        // id breaks ties between a question and answer saved in the same second.
         $chatHistory = $note->messages()
-            ->where('id', '<', $userMessage->id)
+            ->orderBy('id')
             ->get()
             ->map(fn($msg) => ['role' => $msg->role, 'content' => $msg->content])
             ->toArray();
 
-        // Generate AI response
+        // Generate AI response. If this throws, nothing is saved, so a failed
+        // question never ends up in the history without an answer.
         $aiResponse = $this->aiService->generateChatResponse(
             $note->original_content,
             $note->summary,
@@ -55,12 +51,20 @@ class ChatController extends Controller
             $validated['question']
         );
 
-        // Save AI message
-        Message::create([
-            'note_id' => $note->id,
-            'role'    => 'assistant',
-            'content' => $aiResponse,
-        ]);
+        // Save the question and the answer together
+        DB::transaction(function () use ($note, $validated, $aiResponse) {
+            Message::create([
+                'note_id' => $note->id,
+                'role'    => 'user',
+                'content' => $validated['question'],
+            ]);
+
+            Message::create([
+                'note_id' => $note->id,
+                'role'    => 'assistant',
+                'content' => $aiResponse,
+            ]);
+        });
 
         return response()->json(['response' => $aiResponse]);
     }
