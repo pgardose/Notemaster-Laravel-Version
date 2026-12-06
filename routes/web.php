@@ -39,21 +39,17 @@ Route::get('/health', function () {
 // ── API Routes (web middleware so session/Auth::check() works) ─
 Route::prefix('api')->middleware('web')->group(function () {
 
-// TEMP DEBUG — remove before presentation
-Route::get('/debug-quiz/{note}', function ($noteId) {
-    $note = \App\Models\Note::findOrFail($noteId);
-    $controller = new \App\Http\Controllers\QuizController();
-    // Call generate and return raw response
-    return $controller->generate($note);
-})->middleware('auth');
-
-    Route::post('/notes/{note}/quiz', [QuizController::class, 'generate']);
+    // Rate limiters are defined in AppServiceProvider
+    Route::post('/notes/{note}/quiz', [QuizController::class, 'generate'])
+        ->middleware('throttle:quiz');
 
     // Summarize (guests get summary only, auth users get it saved)
-    Route::post('/summarize', [NoteController::class, 'summarize']);
+    Route::post('/summarize', [NoteController::class, 'summarize'])
+        ->middleware('throttle:guest-ai');
 
     // Guest chat (stateless, no note_id)
-    Route::post('/guest-chat', [ChatController::class, 'guestChat']);
+    Route::post('/guest-chat', [ChatController::class, 'guestChat'])
+        ->middleware('throttle:guest-ai');
 
     // Tags
     Route::get('/tags',  [TagController::class, 'index']);
@@ -71,13 +67,4 @@ Route::get('/debug-quiz/{note}', function ($noteId) {
     // Tags on notes
     Route::post('/notes/{note}/tags',          [TagController::class, 'attach']);
     Route::delete('/notes/{note}/tags/{tag}',  [TagController::class, 'detach']);
-
-    Route::get('/api/debug-auth', function () {
-    return response()->json([
-        'auth_check' => Auth::check(),
-        'auth_id'    => Auth::id(),
-        'session_id' => session()->getId(),
-        'user'       => Auth::user()?->only('id', 'email'),
-    ]);
-});
 });
