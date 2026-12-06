@@ -2,10 +2,22 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 
+/**
+ * The only place in the app that talks to the Gemini API.
+ */
 class AiService
 {
+    private const BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+    private const TIMEOUT_SECONDS = 60;
+    private const CONNECT_TIMEOUT_SECONDS = 10;
+    private const RETRIES = 2;             // extra attempts on 429/5xx/connection errors
+    private const RETRY_DELAY_MS = 500;    // multiplied by the attempt number
+
     protected $apiKey;
     protected $model;
 
@@ -13,10 +25,6 @@ class AiService
     {
         $this->apiKey = config('notemaster.gemini.api_key');
         $this->model  = config('notemaster.gemini.model');
-
-        if (!$this->apiKey) {
-            throw new \Exception('GEMINI_API_KEY not configured in .env file');
-        }
     }
 
     /**
@@ -25,7 +33,7 @@ class AiService
     public function generateSummary(string $text): string
     {
         $prompt = $this->buildSummaryPrompt($text);
-        return $this->callGemini($prompt);
+        return $this->cleanText($this->callGemini($prompt, $this->textGenerationConfig()));
     }
 
     /**
@@ -34,7 +42,19 @@ class AiService
     public function generateChatResponse($noteContent, $summary, $chatHistory, $userQuestion): string
     {
         $prompt = $this->buildChatPrompt($noteContent, $summary, $chatHistory, $userQuestion);
-        return $this->callGemini($prompt);
+        return $this->cleanText($this->callGemini($prompt, $this->textGenerationConfig()));
+    }
+
+    /**
+     * Generate a 5-question quiz. Returns Gemini's raw text (expected to be a
+     * JSON array); parsing and validation stay in QuizController.
+     */
+    public function generateQuiz(string $content): string
+    {
+        return $this->callGemini($this->buildQuizPrompt($content), [
+            'temperature'     => 0.3,
+            'maxOutputTokens' => 2048,
+        ]);
     }
 
     /**
@@ -94,40 +114,95 @@ PROMPT;
     }
 
     /**
-     * Call Gemini API
+     * Build quiz prompt
      */
-    private function callGemini(string $prompt): string
+    private function buildQuizPrompt(string $content): string
     {
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/{$this->model}:generateContent?key={$this->apiKey}";
+        return <<<PROMPT
+You are a quiz generator. Read the study notes below and create exactly 5 multiple-choice questions.
 
-        $response = Http::withHeaders([
-            'Content-Type' => 'application/json',
-        ])->post($url, [
-            'contents' => [
-                [
-                    'parts' => [
-                        ['text' => $prompt]
-                    ]
-                ]
-            ],
-            'generationConfig' => [
+STRICT OUTPUT RULES — follow every rule or the output is invalid:
+1. Return ONLY a raw JSON array. No markdown, no code fences, no backticks, no explanation.
+2. The array must contain exactly 5 objects.
+3. Each object must have exactly these keys:
+   - "question": a clear question string
+   - "options": an array of exactly 4 strings, each starting with "A) ", "B) ", "C) ", or "D) "
+   - "answer": the FULL string of the correct option (must exactly match one of the 4 options)
+4. Example of ONE valid object:
+{"question":"What is photosynthesis?","options":["A) Cellular respiration","B) Converting light to energy","C) Protein synthesis","D) DNA replication"],"answer":"B) Converting light to energy"}
+
+STUDY NOTES:
+{$content}
+
+Return the JSON array now. Nothing else.
+PROMPT;
+    }
+
+    private function textGenerationConfig(): array
+    {
+        return [
             'temperature'     => 0.7,
             'maxOutputTokens' => 8192,
             'topP'            => 0.95,
-            ]
-        ]);
+        ];
+    }
+
+    /**
+     * Strip leftover markdown from summary/chat text (not used for quiz JSON).
+     */
+    private function cleanText(string $text): string
+    {
+        $text = str_replace(['**', '__', '_'], '', $text);
+        $text = str_replace('*', '•', $text);
+
+        return trim($text);
+    }
+
+    /**
+     * Call Gemini and return the raw text of the first candidate.
+     *
+     * The API key is sent in the x-goog-api-key header, never in the URL, so it
+     * cannot end up in exception messages or logs.
+     */
+    private function callGemini(string $prompt, array $generationConfig): string
+    {
+        if (!$this->apiKey) {
+            throw new \Exception('GEMINI_API_KEY not configured in .env file');
+        }
+
+        $url = self::BASE_URL . "/{$this->model}:generateContent";
+
+        $response = Http::withHeaders(['x-goog-api-key' => $this->apiKey])
+            ->acceptJson()
+            ->timeout(self::TIMEOUT_SECONDS)
+            ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
+            ->retry(
+                self::RETRIES + 1,
+                fn (int $attempt) => $attempt * self::RETRY_DELAY_MS,
+                fn (\Throwable $e) => $this->isTransient($e),
+                throw: false,
+            )
+            ->post($url, [
+                'contents' => [
+                    ['parts' => [['text' => $prompt]]],
+                ],
+                'generationConfig' => $generationConfig,
+            ]);
 
         if (!$response->successful()) {
             throw new \Exception('Gemini API error: ' . $response->body());
         }
 
-        $data = $response->json();
-        $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
+        return $response->json('candidates.0.content.parts.0.text') ?? '';
+    }
 
-        // Clean up any leftover markdown
-        $text = str_replace(['**', '__', '_'], '', $text);
-        $text = str_replace('*', '•', $text);
+    private function isTransient(\Throwable $e): bool
+    {
+        if ($e instanceof ConnectionException) {
+            return true;
+        }
 
-        return trim($text);
+        return $e instanceof RequestException
+            && ($e->response->status() === 429 || $e->response->serverError());
     }
 }

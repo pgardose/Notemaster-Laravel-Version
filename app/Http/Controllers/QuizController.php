@@ -2,13 +2,16 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Http;
 use App\Models\Note;
+use App\Services\AiService;
+use Illuminate\Support\Facades\Auth;
 
 class QuizController extends Controller
 {
+    public function __construct(private AiService $aiService)
+    {
+    }
+
     public function generate(Note $note)
     {
         // Ownership check
@@ -28,7 +31,7 @@ class QuizController extends Controller
         }
 
         try {
-            $raw = $this->callGemini($this->buildQuizPrompt($content));
+            $raw = $this->aiService->generateQuiz($content);
             $questions = $this->extractAndValidate($raw);
 
             if ($questions === null) {
@@ -44,57 +47,6 @@ class QuizController extends Controller
             \Log::error('QuizController error: ' . $e->getMessage());
             return response()->json(['error' => 'Quiz generation failed. Please try again.'], 500);
         }
-    }
-
-    // ── Build prompt ──────────────────────────────────────────────
-
-    private function buildQuizPrompt(string $content): string
-    {
-        return <<<PROMPT
-You are a quiz generator. Read the study notes below and create exactly 5 multiple-choice questions.
-
-STRICT OUTPUT RULES — follow every rule or the output is invalid:
-1. Return ONLY a raw JSON array. No markdown, no code fences, no backticks, no explanation.
-2. The array must contain exactly 5 objects.
-3. Each object must have exactly these keys:
-   - "question": a clear question string
-   - "options": an array of exactly 4 strings, each starting with "A) ", "B) ", "C) ", or "D) "
-   - "answer": the FULL string of the correct option (must exactly match one of the 4 options)
-4. Example of ONE valid object:
-{"question":"What is photosynthesis?","options":["A) Cellular respiration","B) Converting light to energy","C) Protein synthesis","D) DNA replication"],"answer":"B) Converting light to energy"}
-
-STUDY NOTES:
-{$content}
-
-Return the JSON array now. Nothing else.
-PROMPT;
-    }
-
-    // ── Call Gemini ───────────────────────────────────────────────
-
-    private function callGemini(string $prompt): string
-    {
-        $apiKey = config('notemaster.gemini.api_key');
-        $model  = config('notemaster.gemini.model', 'gemini-2.5-flash');
-
-        $response = Http::timeout(60)->post(
-            "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}",
-            [
-                'contents' => [
-                    ['parts' => [['text' => $prompt]]]
-                ],
-                'generationConfig' => [
-                    'temperature'     => 0.3,
-                    'maxOutputTokens' => 2048,
-                ],
-            ]
-        );
-
-        if (!$response->successful()) {
-            throw new \Exception('Gemini API error: ' . $response->status() . ' ' . $response->body());
-        }
-
-        return $response->json('candidates.0.content.parts.0.text') ?? '';
     }
 
     // ── Extract + validate JSON ───────────────────────────────────
