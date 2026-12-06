@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\AiServiceException;
 use App\Models\Note;
 use App\Services\AiService;
 use App\Services\FileParserService;
@@ -80,7 +81,11 @@ class NoteController extends Controller
 
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json(['error' => $e->errors()], 422);
+        } catch (AiServiceException $e) {
+            // Logged by the exception handler; rendered as a friendly JSON error.
+            throw $e;
         } catch (\Exception $e) {
+            // File parsing errors (e.g. "Unsupported file type") are user-facing.
             return response()->json(['error' => $e->getMessage()], 500);
         }
     }

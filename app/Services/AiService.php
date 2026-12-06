@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\AiServiceException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
@@ -167,30 +168,36 @@ PROMPT;
     private function callGemini(string $prompt, array $generationConfig): string
     {
         if (!$this->apiKey) {
-            throw new \Exception('GEMINI_API_KEY not configured in .env file');
+            throw AiServiceException::notConfigured();
         }
 
         $url = self::BASE_URL . "/{$this->model}:generateContent";
 
-        $response = Http::withHeaders(['x-goog-api-key' => $this->apiKey])
-            ->acceptJson()
-            ->timeout(self::TIMEOUT_SECONDS)
-            ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
-            ->retry(
-                self::RETRIES + 1,
-                fn (int $attempt) => $attempt * self::RETRY_DELAY_MS,
-                fn (\Throwable $e) => $this->isTransient($e),
-                throw: false,
-            )
-            ->post($url, [
-                'contents' => [
-                    ['parts' => [['text' => $prompt]]],
-                ],
-                'generationConfig' => $generationConfig,
-            ]);
+        try {
+            $response = Http::withHeaders(['x-goog-api-key' => $this->apiKey])
+                ->acceptJson()
+                ->timeout(self::TIMEOUT_SECONDS)
+                ->connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
+                ->retry(
+                    self::RETRIES + 1,
+                    fn (int $attempt) => $attempt * self::RETRY_DELAY_MS,
+                    fn (\Throwable $e) => $this->isTransient($e),
+                    throw: false,
+                )
+                ->post($url, [
+                    'contents' => [
+                        ['parts' => [['text' => $prompt]]],
+                    ],
+                    'generationConfig' => $generationConfig,
+                ]);
+        } catch (ConnectionException $e) {
+            throw AiServiceException::requestFailed('Gemini connection error: ' . $e->getMessage(), $e);
+        }
 
         if (!$response->successful()) {
-            throw new \Exception('Gemini API error: ' . $response->body());
+            throw AiServiceException::requestFailed(
+                'Gemini API error: ' . $response->status() . ' ' . $response->body()
+            );
         }
 
         return $response->json('candidates.0.content.parts.0.text') ?? '';

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\AiServiceException;
 use App\Models\Note;
 use App\Services\AiService;
 use Illuminate\Support\Facades\Auth;
@@ -44,6 +45,10 @@ class QuizController extends Controller
             return response()->json($questions);
 
         } catch (\Exception $e) {
+            if ($e instanceof AiServiceException && $e->isNotConfigured()) {
+                throw $e; // rendered as a clear "not configured" JSON error
+            }
+
             \Log::error('QuizController error: ' . $e->getMessage());
             return response()->json(['error' => 'Quiz generation failed. Please try again.'], 500);
         }
