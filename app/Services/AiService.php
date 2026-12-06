@@ -18,6 +18,8 @@ class AiService
     private const CONNECT_TIMEOUT_SECONDS = 10;
     private const RETRIES = 2;             // extra attempts on 429/5xx only
     private const RETRY_DELAY_MS = 500;    // multiplied by the attempt number
+    private const DEADLINE_SECONDS = 70;   // overall budget for one call, retries included
+    private const TIME_LIMIT_HEADROOM_SECONDS = 20; // for work after the call (DB saves, response)
 
     protected $apiKey;
     protected $model;
@@ -173,6 +175,11 @@ PROMPT;
 
         $url = self::BASE_URL . "/{$this->model}:generateContent";
 
+        $this->extendExecutionTimeLimit();
+
+        $deadlineMs = now()->getTimestampMs() + self::DEADLINE_SECONDS * 1000;
+        $failedAttempts = 0;
+
         try {
             $response = Http::withHeaders(['x-goog-api-key' => $this->apiKey])
                 ->acceptJson()
@@ -181,7 +188,12 @@ PROMPT;
                 ->retry(
                     self::RETRIES + 1,
                     fn (int $attempt) => $attempt * self::RETRY_DELAY_MS,
-                    fn (\Throwable $e) => $this->isTransient($e),
+                    function (\Throwable $e) use (&$failedAttempts, $deadlineMs) {
+                        $failedAttempts++;
+
+                        return $this->isTransient($e)
+                            && $this->retryFitsBeforeDeadline($failedAttempts, $deadlineMs);
+                    },
                     throw: false,
                 )
                 ->post($url, [
@@ -201,6 +213,34 @@ PROMPT;
         }
 
         return $response->json('candidates.0.content.parts.0.text') ?? '';
+    }
+
+    /**
+     * A retry starts after the backoff and may take the full per-attempt
+     * timeout, so only start it if both still fit before the deadline. This
+     * caps one call at DEADLINE_SECONDS even when every attempt is a slow 5xx.
+     */
+    private function retryFitsBeforeDeadline(int $failedAttempts, int $deadlineMs): bool
+    {
+        $backoffMs = $failedAttempts * self::RETRY_DELAY_MS;
+        $latestEndMs = now()->getTimestampMs() + $backoffMs + self::TIMEOUT_SECONDS * 1000;
+
+        return $latestEndMs <= $deadlineMs;
+    }
+
+    /**
+     * PHP's max_execution_time counts wall-clock time on Windows, so a slow
+     * Gemini call could be killed mid-request. Restart the limit with room for
+     * the whole deadline. A limit of 0 (unlimited, e.g. the CLI) is left alone.
+     */
+    private function extendExecutionTimeLimit(): void
+    {
+        $current = (int) ini_get('max_execution_time');
+        $needed  = self::DEADLINE_SECONDS + self::TIME_LIMIT_HEADROOM_SECONDS;
+
+        if ($current !== 0 && function_exists('set_time_limit')) {
+            set_time_limit($needed);
+        }
     }
 
     /**

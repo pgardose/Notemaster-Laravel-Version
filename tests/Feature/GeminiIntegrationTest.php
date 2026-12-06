@@ -136,6 +136,76 @@ class GeminiIntegrationTest extends TestCase
         ]);
     }
 
+    public function test_slow_server_errors_stop_retrying_at_the_overall_deadline(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true); // backoff sleeps advance the fake clock
+
+        $attempts = 0;
+        Http::fake(function () use (&$attempts) {
+            $attempts++;
+            $this->travel(5)->seconds(); // each attempt takes 5s, then fails
+
+            return Http::response(['error' => 'unavailable'], 503);
+        });
+
+        $start = now();
+        $this->postJson('/api/summarize', ['notes' => 'Photosynthesis turns light into energy.'])
+            ->assertStatus(502);
+
+        // Attempt 1 ends at 5s: 5 + 0.5 backoff + 60 timeout = 65.5s <= 70s, so retry.
+        // Attempt 2 ends at 10.5s: 10.5 + 1 + 60 = 71.5s > 70s, so stop.
+        $this->assertSame(2, $attempts);
+        $this->assertLessThanOrEqual(70, $start->diffInSeconds(now()));
+    }
+
+    public function test_a_single_slow_attempt_is_not_retried_past_the_deadline(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+
+        $attempts = 0;
+        Http::fake(function () use (&$attempts) {
+            $attempts++;
+            $this->travel(55)->seconds(); // a 5xx that arrives just before the timeout
+
+            return Http::response(['error' => 'unavailable'], 500);
+        });
+
+        $this->postJson('/api/summarize', ['notes' => 'Photosynthesis turns light into energy.'])
+            ->assertStatus(502);
+
+        $this->assertSame(1, $attempts);
+        Sleep::assertNeverSlept();
+    }
+
+    public function test_php_execution_time_limit_is_extended_to_cover_the_deadline(): void
+    {
+        Http::fake(['generativelanguage.googleapis.com/*' => $this->geminiText('A summary.')]);
+
+        try {
+            ini_set('max_execution_time', '30');
+
+            $this->postJson('/api/summarize', ['notes' => 'Photosynthesis turns light into energy.'])
+                ->assertOk();
+
+            $this->assertSame('90', ini_get('max_execution_time')); // 70s deadline + 20s headroom
+        } finally {
+            set_time_limit(0);
+        }
+    }
+
+    public function test_an_unlimited_execution_time_is_left_unlimited(): void
+    {
+        Http::fake(['generativelanguage.googleapis.com/*' => $this->geminiText('A summary.')]);
+        set_time_limit(0);
+
+        $this->postJson('/api/summarize', ['notes' => 'Photosynthesis turns light into energy.'])
+            ->assertOk();
+
+        $this->assertSame('0', ini_get('max_execution_time'));
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private function requestQuiz()
