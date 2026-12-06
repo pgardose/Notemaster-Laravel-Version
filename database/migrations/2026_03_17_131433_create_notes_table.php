@@ -15,7 +15,6 @@ return new class extends Migration
             $table->longText('summary')->nullable();
             $table->timestamps();
             
-            // For search performance
         });
     }
 
