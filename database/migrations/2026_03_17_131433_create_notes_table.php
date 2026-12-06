@@ -16,7 +16,6 @@ return new class extends Migration
             $table->timestamps();
             
             // For search performance
-            $table->fullText(['title', 'original_content', 'summary']);
         });
     }
 
