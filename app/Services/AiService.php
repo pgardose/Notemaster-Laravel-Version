@@ -16,7 +16,7 @@ class AiService
 
     private const TIMEOUT_SECONDS = 60;
     private const CONNECT_TIMEOUT_SECONDS = 10;
-    private const RETRIES = 2;             // extra attempts on 429/5xx/connection errors
+    private const RETRIES = 2;             // extra attempts on 429/5xx only
     private const RETRY_DELAY_MS = 500;    // multiplied by the attempt number
 
     protected $apiKey;
@@ -203,12 +203,13 @@ PROMPT;
         return $response->json('candidates.0.content.parts.0.text') ?? '';
     }
 
+    /**
+     * Only retry when Gemini answered with 429 or 5xx. Connection errors and
+     * timeouts (Laravel's ConnectionException) are not retried: a request that
+     * already waited the full timeout should fail fast, not wait three times.
+     */
     private function isTransient(\Throwable $e): bool
     {
-        if ($e instanceof ConnectionException) {
-            return true;
-        }
-
         return $e instanceof RequestException
             && ($e->response->status() === 429 || $e->response->serverError());
     }

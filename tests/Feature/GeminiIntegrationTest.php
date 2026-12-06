@@ -103,6 +103,39 @@ class GeminiIntegrationTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_timeouts_are_not_retried(): void
+    {
+        $attempts = 0;
+        Http::fake(function () use (&$attempts) {
+            $attempts++;
+
+            return Http::failedConnection('cURL error 28: Operation timed out after 60000 milliseconds');
+        });
+
+        $this->postJson('/api/summarize', ['notes' => 'Photosynthesis turns light into energy.'])
+            ->assertStatus(502)
+            ->assertJsonStructure(['error']);
+
+        // One attempt and no backoff: worst case is a single 60s timeout.
+        $this->assertSame(1, $attempts);
+        Sleep::assertNeverSlept();
+    }
+
+    public function test_server_errors_retry_with_a_bounded_backoff(): void
+    {
+        Http::fake(['generativelanguage.googleapis.com/*' => Http::response(['error' => 'boom'], 503)]);
+
+        $this->postJson('/api/summarize', ['notes' => 'Photosynthesis turns light into energy.'])
+            ->assertStatus(502);
+
+        // 3 attempts with 0.5s + 1s between them: 1.5s of backoff in total.
+        Http::assertSentCount(3);
+        Sleep::assertSequence([
+            Sleep::for(500)->milliseconds(),
+            Sleep::for(1000)->milliseconds(),
+        ]);
+    }
+
     // ── Helpers ───────────────────────────────────────────────────
 
     private function requestQuiz()
